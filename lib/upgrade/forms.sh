@@ -723,6 +723,7 @@ run_form_import() {
 #   1  could not run (no docker compose, no stack dir, exec failed)
 #   3  FORM_DECODE_DIR does not exist inside the container
 #   4  still escaped after FORM_DECODE_MAX_PASSES passes
+#   5  a file could not be rewritten (permissions, read-only mount, …)
 # -----------------------------------------------------------------------------
 _forms_decode_entities() {
   FORMS_DECODE_NOTE=""
@@ -754,19 +755,40 @@ dir="${1:-}"; max="${2:-5}"
 [ -n "$dir" ] || { echo "no folder given"; exit 2; }
 [ -d "$dir" ] || { echo "not found: $dir"; exit 3; }
 
+# NOT `sed -i`. It writes a temp file beside the original and renames it over,
+# which needs more of the folder than a plain write does — and on a Docker
+# Desktop (macOS) bind mount that temp file is created mode 000, so sed cannot
+# reopen it: "couldn't open temporary file …/sedXXXX: Permission denied", and a
+# 0-byte sed* file is left behind. Instead: decode to a temp file in the
+# container's own /tmp, then `cat` it back over the original. That is a plain
+# truncate-and-write, which keeps the file's inode, owner and mode too.
+tmp="$(mktemp /tmp/formdecode.XXXXXX)" || { echo "mktemp failed"; exit 1; }
+trap 'rm -f "$tmp"' EXIT
+
 pass=1
 while [ "$pass" -le "$max" ]; do
+  # Each line is "decoded: <file>" or "FAILED: <file>". A failed rewrite must
+  # say so: printing nothing would look exactly like "nothing left to decode".
   hits="$(find "$dir" -type f -name '*.json' -exec sh -c '
+            tmp="$1"; shift
             for f do
               grep -qE "&amp;|&lt;|&gt;" "$f" || continue
-              sed -i -e "s/&amp;/\&/g" -e "s/&lt;/</g" -e "s/&gt;/>/g" "$f" \
-                && printf "%s\n" "$f"
-            done' _ {} + )"
+              if sed -e "s/&amp;/\&/g" -e "s/&lt;/</g" -e "s/&gt;/>/g" "$f" >"$tmp" \
+                 && cat "$tmp" >"$f"; then
+                printf "decoded: %s\n" "$f"
+              else
+                printf "FAILED: %s\n" "$f"
+              fi
+            done' _ "$tmp" {} + )"
   if [ -z "$hits" ]; then
     echo "clean after ${pass} pass(es)"
     exit 0
   fi
-  printf '%s\n' "$hits" | sed 's/^/  decoded: /'
+  printf '%s\n' "$hits" | sed 's/^/  /'
+  if printf '%s\n' "$hits" | grep -q '^FAILED: '; then
+    echo "could not rewrite $(printf '%s\n' "$hits" | grep -c '^FAILED: ') file(s) on pass ${pass}"
+    exit 5
+  fi
   pass=$(( pass + 1 ))
 done
 echo "still escaped after ${max} pass(es)"
@@ -801,6 +823,9 @@ REMOTE
     4)
       FORMS_DECODE_NOTE="still escaped after ${FORM_DECODE_MAX_PASSES} pass(es) — raise EREGISTER_FORM_DECODE_MAX_PASSES and re-run"
       return 4 ;;
+    5)
+      FORMS_DECODE_NOTE="could not rewrite some files in ${EMR_SERVICE}:${FORM_DECODE_DIR} — $(printf '%s' "$out" | tail -1)"
+      return 5 ;;
     *)
       FORMS_DECODE_NOTE="could not run in '${EMR_SERVICE}' (rc=${rc}): $(printf '%s' "$out" | tail -1)"
       return 1 ;;
