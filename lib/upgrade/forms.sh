@@ -376,8 +376,11 @@ cd "$WORKDIR" || cd /tmp || exit 1
 INSECURE_FLAG=()
 [ "${BAHMNI_INSECURE:-0}" = "1" ] && INSECURE_FLAG=(-k)
 
-log "RUN   $IMPORTER ${INSECURE_FLAG[@]+${INSECURE_FLAG[*]}} -r $FORMS_DIR"
-"$IMPORTER" ${INSECURE_FLAG[@]+"${INSECURE_FLAG[@]}"} -r "$FORMS_DIR" >>"$LOG" 2>&1
+# Any arguments given to this runner go straight to the importer, ahead of the
+# folder — `eregister-form-import.sh --force` is how ./catch-up.sh --reimport
+# redeploys forms the state file calls unchanged. The scheduled job passes none.
+log "RUN   $IMPORTER ${INSECURE_FLAG[@]+${INSECURE_FLAG[*]}} $* -r $FORMS_DIR"
+"$IMPORTER" ${INSECURE_FLAG[@]+"${INSECURE_FLAG[@]}"} "$@" -r "$FORMS_DIR" >>"$LOG" 2>&1
 rc=$?
 log "=== form import run end (rc=$rc) ==="
 exit $rc
@@ -678,9 +681,11 @@ _forms_forget_state() {
 # Advisory: the EMR often needs 30+ minutes to finish booting, so a failure
 # here is reported and left for the timer (or a manual re-run) to pick up.
 # -----------------------------------------------------------------------------
+#
+# Arguments are passed through the runner to the importer (e.g. --force).
 run_form_import() {
-  info "Importing forms now from ${FORMS_DIR} (log: ${FORM_IMPORT_LOG}) …"
-  if as_root "$FORM_IMPORT_RUNNER"; then
+  info "Importing forms now from ${FORMS_DIR}${*:+ ($*)} (log: ${FORM_IMPORT_LOG}) …"
+  if as_root "$FORM_IMPORT_RUNNER" "$@"; then
     success "Form import finished. Summary:"
     as_root tail -n 15 "$FORM_IMPORT_LOG" >&2 || true
     return 0

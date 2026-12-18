@@ -554,9 +554,17 @@ _cu_forms_import() {
     deployed="$(as_root cat "$FORM_IMPORT_STATE" 2>/dev/null | jq 'length' 2>/dev/null || echo 0)"
   fi
   info "Forms recorded as deployed on this site so far: ${deployed}"
-  info "Concept resolution makes this slow — minutes per changed form. Unchanged forms are skipped."
+  local question="Run the form import now?"
+  if [ "${CATCHUP_REIMPORT_ONLY:-0}" = "1" ]; then
+    info "FORCED (--reimport): EVERY form in ${FORMS_DIR} is deployed again, changed or"
+    info "not, each as a NEW version with a fresh JSON file in the EMR. Concept"
+    info "resolution makes this slow — minutes per form."
+    question="Force-redeploy every form in ${FORMS_DIR} now?"
+  else
+    info "Concept resolution makes this slow — minutes per changed form. Unchanged forms are skipped."
+  fi
 
-  if ! confirm "Run the form import now?"; then
+  if ! confirm "$question"; then
     _cu_row SKIP forms "retire" "not attempted — the import was declined"
     _cu_row SKIP forms "import" "declined; the daily job still runs (${FORM_IMPORT_CRON})"
     return 0
@@ -578,7 +586,15 @@ _cu_forms_import() {
   # old forms is a run that is actually about to deploy the new ones. It gets
   # its own report row — a failed retirement says nothing about the import that
   # follows it, and vice versa. See _forms_retire_stale in forms.sh.
-  _cu_forms_retire
+  # A forced re-import redeploys the CURRENT set; retiring it first would only
+  # retire the very forms about to get their new versions.
+  local -a import_args=()
+  if [ "${CATCHUP_REIMPORT_ONLY:-0}" = "1" ]; then
+    _cu_row SKIP forms "retire" "left alone (--reimport redeploys the current forms)"
+    import_args=(--force)
+  else
+    _cu_forms_retire
+  fi
 
   # A run that deployed from a clone nobody could refresh is not a clean run,
   # however well the import itself went. Say so in the row rather than letting
@@ -586,7 +602,7 @@ _cu_forms_import() {
   local stale_note=""
   [ "${FORMS_CLONE_STALE:-0}" = "1" ] && stale_note=" — from a clone that was NOT refreshed this run"
 
-  if run_form_import; then
+  if run_form_import ${import_args[@]+"${import_args[@]}"}; then
     local summary
     summary="$(as_root grep -E 'imported [0-9]+/' "$FORM_IMPORT_LOG" 2>/dev/null | tail -1 || true)"
     # "imported 0/…" means every form was already current — that is an OK, not
@@ -1248,6 +1264,8 @@ catchup_report() {
     # behind. A decode-only run checked exactly one thing and has no standing to
     # say that.
     success "Decode complete: nothing left escaped. Nothing else was checked."
+  elif [ "$CATCHUP_GAPS" -eq 0 ] && [ "${CATCHUP_REIMPORT_ONLY:-0}" = "1" ]; then
+    success "Re-import complete. Nothing else was checked."
   elif [ "$CATCHUP_GAPS" -eq 0 ]; then
     success "No gaps: this site matches what the installer is meant to leave behind."
   else
@@ -1272,6 +1290,23 @@ catchup_report() {
 
   The full reconcile (repos, schedules, imports, health, EMR reload):
       sudo ${UPGRADE_REPO_DIR}/catch-up.sh
+EOF
+    return 0
+  fi
+
+  if [ "${CATCHUP_REIMPORT_ONLY:-0}" = "1" ]; then
+    cat >&2 <<EOF
+
+  Re-import run (--reimport). Every form in ${FORMS_DIR} was offered for
+  redeployment as a new version; nothing else was checked or updated, and no
+  container was stopped or restarted. The old versions are left as they were.
+
+  Forms that are NOT in that folder cannot be rebuilt from it. If they lost
+  their JSON too, copy the <form-uuid>.json files back from another site into
+  ${FORMS_DIR}.
+
+  Do not delete or re-clone ${FORMS_DIR}: the EMR keeps its
+  <form-uuid>.json files there, and git does not track them.
 EOF
     return 0
   fi
@@ -1390,6 +1425,29 @@ catch_up() {
     catchup_env_secrets   # the decode runs through `compose exec`
     step "Clinical observation forms (decode only)"
     _cu_forms_decode
+    catchup_report
+    if [ "$CATCHUP_GAPS" -eq 0 ]; then return 0; fi
+    return 1
+  fi
+
+  # --reimport: force-redeploy every form in the clone, then decode what the EMR
+  # wrote — for a site whose EMR lost its <form-uuid>.json files. Like --decode
+  # it skips the repos, schedules, other imports, health probes and the reload.
+  # The runner is rewritten first: one installed by an older release does not
+  # pass --force through to the importer.
+  if [ "${CATCHUP_REIMPORT_ONLY:-0}" = "1" ]; then
+    catchup_env_secrets   # the decode runs through `compose exec`
+    step "Clinical observation forms (forced re-import)"
+    if ! _forms_write_runner >/dev/null 2>&1; then
+      _cu_row GAP script "$(basename "$FORM_IMPORT_RUNNER")" "could not be written — cannot force the import"
+    else
+      _cu_forms_import
+    fi
+    if [ "${FORM_DECODE:-1}" = "1" ]; then
+      _cu_forms_decode
+    else
+      _cu_row SKIP forms "decode" "left alone (--no-decode)"
+    fi
     catchup_report
     if [ "$CATCHUP_GAPS" -eq 0 ]; then return 0; fi
     return 1

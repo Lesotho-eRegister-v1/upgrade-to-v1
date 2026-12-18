@@ -91,6 +91,7 @@
 # USAGE
 #   curl -fsSL --retry 8 --retry-max-time 180 <raw>/catch-up.sh | bash
 #   ./catch-up.sh [--decode]
+#   ./catch-up.sh --reimport [--no-decode] [--no-publish] [--yes]
 #   ./catch-up.sh [--yes] [--no-stack] [--no-forms] [--no-retire-forms]
 #                 [--no-publish] [--no-decode] [--no-concepts] [--no-reporting]
 #                 [--no-idgen] [--fix-report-roles] [--hie-configs] [--no-db-backup] [--no-compose-up] [--pull-images]
@@ -105,7 +106,18 @@
 #                    Spelled --decode-only too, since it is the opposite of a
 #                    skip flag and sits next to --no-decode. The two contradict
 #                    each other and passing both is an error.
-#   -y, --yes        Non-interactive; assume "yes" at every prompt.
+#   --reimport       FORCED RE-IMPORT AND NOTHING ELSE, then stop. Every form in
+#                    the clinical-obs-forms clone is deployed again as a NEW
+#                    version, even when the import state says it is unchanged —
+#                    for an EMR whose <form-uuid>.json files in
+#                    /home/bahmni/clinical_forms are gone ("Unable to read from
+#                    the file with name …"), e.g. after that folder was deleted
+#                    and cloned again. Then the decode runs (--no-decode skips
+#                    it). No retirement, no repo update, no reload; old versions
+#                    are left as they were. Forms that are not in the clone
+#                    cannot be rebuilt this way. Spelled --force-import too.
+#                    Cannot be combined with --decode or --no-forms.
+#   -y, --yes       Non-interactive; assume "yes" at every prompt.
 #   --no-stack       Do not fast-forward bahmni-docker-ls (the compose files the
 #                    running stack reads). Everything else is still updated.
 #   --no-forms       Leave the clinical form import and its schedule alone.
@@ -200,6 +212,7 @@
 #   EREGISTER_FORM_DECODE_MAX_PASSES  ceiling on the decode passes (default 5);
 #                                     it stops early as soon as a pass is clean
 #   EREGISTER_CATCHUP_DECODE_ONLY=1   same as --decode
+#   EREGISTER_CATCHUP_REIMPORT_ONLY=1 same as --reimport
 #   EREGISTER_CATCHUP_STACK_REPO=0    same as --no-stack
 #   EREGISTER_CATCHUP_DB_CHECK=0      skip the concept-count query
 #   EREGISTER_CATCHUP_COMPOSE_UP=0    same as --no-compose-up
@@ -626,6 +639,9 @@ parse_catchup_args() {
       # because "--decode" next to "--no-decode" reads like a toggle, and this
       # is not one — it changes what the whole run does.
       --decode|--decode-only) CATCHUP_DECODE_ONLY="1" ;;
+      # Force-redeploy every form in the clone, then decode, and stop. For an
+      # EMR that lost its <form-uuid>.json files (a re-cloned forms folder).
+      --reimport|--force-import) CATCHUP_REIMPORT_ONLY="1" ;;
       # Leaves the stack running whatever its containers were created from,
       # even when bahmni-docker-ls moved this run.
       --no-compose-up) CATCHUP_COMPOSE_UP="0" ;;
@@ -670,6 +686,20 @@ parse_catchup_args() {
       "Pick one." >&2
     exit 2
   fi
+
+  # --reimport and --decode each mean "do this one job and stop"; together they
+  # would silently drop one. --no-forms leaves --reimport nothing to do.
+  if [ "$CATCHUP_REIMPORT_ONLY" = "1" ] && [ "$CATCHUP_DECODE_ONLY" = "1" ]; then
+    printf '%s\n' \
+      "--reimport and --decode are each a one-job run; pass one of them." \
+      "  --reimport  force-redeploy every form, then decode (add --no-decode to skip that)" \
+      "  --decode    decode only" >&2
+    exit 2
+  fi
+  if [ "$CATCHUP_REIMPORT_ONLY" = "1" ] && [ "$IMPORT_FORMS" != "1" ]; then
+    printf '%s\n' "--reimport and --no-forms (or EREGISTER_IMPORT_FORMS=0) contradict each other." >&2
+    exit 2
+  fi
 }
 
 main() {
@@ -691,6 +721,17 @@ banner_catchup() {
     info "The one thing this run does is decode the HTML entities in the form JSON"
     info "the '${EMR_SERVICE}' container holds in ${FORM_DECODE_DIR}."
     info "No repo is updated, nothing is imported or scheduled, and '${EMR_SERVICE}' keeps running."
+    return 0
+  fi
+  if [ "$CATCHUP_REIMPORT_ONLY" = "1" ]; then
+    info "eRegister v1 catch-up — FORCED RE-IMPORT (--reimport)."
+    info "Every form in the clinical-obs-forms clone is deployed again as a new version,"
+    if [ "$FORM_DECODE" = "1" ]; then
+      info "whether or not it changed, then the form JSON in '${EMR_SERVICE}' is decoded."
+    else
+      info "whether or not it changed. The decode is skipped (--no-decode)."
+    fi
+    info "No repo is updated, nothing else is imported or scheduled, and '${EMR_SERVICE}' keeps running."
     return 0
   fi
   info "eRegister v1 catch-up — reconciling this site with the current release."
