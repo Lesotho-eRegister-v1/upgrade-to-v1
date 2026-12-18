@@ -54,7 +54,7 @@ _hie_show() {
 # way to ask.
 _hie_read_facility_code() {
   [ -n "${HIE_FACILITY_CODE:-}" ] && return 0
-  if [ "$ASSUME_YES" = "1" ] || [ ! -r /dev/tty ]; then
+  if [ "$ASSUME_YES" = "1" ] || ! have_tty; then
     return 1
   fi
   while [ -z "${HIE_FACILITY_CODE:-}" ]; do

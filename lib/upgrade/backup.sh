@@ -63,7 +63,7 @@ resolve_emr_container() {
   warn "  • ${EMR_CONTAINER_ALT}"
 
   # Can't prompt without a TTY (or when auto-confirming); skip rather than hang.
-  if [ "$ASSUME_YES" = "1" ] || [ ! -r /dev/tty ]; then
+  if [ "$ASSUME_YES" = "1" ] || ! have_tty; then
     warn "Non-interactive (or no TTY): cannot ask for a container name — skipping backup."
     return 1
   fi

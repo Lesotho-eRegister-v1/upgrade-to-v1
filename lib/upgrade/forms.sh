@@ -104,7 +104,7 @@ _forms_prompt_credentials() {
     warn "Non-interactive mode and no EMR password set (EREGISTER_BAHMNI_PASS)."
     return 1
   fi
-  if [ ! -r /dev/tty ]; then
+  if ! have_tty; then
     warn "No TTY available to prompt for the EMR password. Set EREGISTER_BAHMNI_PASS instead."
     return 1
   fi

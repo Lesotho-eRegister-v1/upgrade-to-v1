@@ -5,6 +5,19 @@
 # Depends on: logging, rollback() (lib/upgrade/rollback.sh) for confirm_step.
 # =============================================================================
 # -----------------------------------------------------------------------------
+# have_tty — 0 when /dev/tty can actually be opened, 1 otherwise.
+#
+# `[ -r /dev/tty ]` is NOT this test: the device node always exists and is
+# world-readable, so it passes even when the process has no controlling
+# terminal (cron, CI, an agent's `!` shell) — and the open then fails with
+# "Device not configured" (macOS) / "No such device or address" (Linux).
+# Opening it is the only honest check.
+# -----------------------------------------------------------------------------
+have_tty() {
+  { : </dev/tty; } 2>/dev/null
+}
+
+# -----------------------------------------------------------------------------
 # confirm — ask a yes/no question on /dev/tty.
 #
 #     confirm "Question?" [what a 'no' costs here]   ->  0 = yes, 1 = no
@@ -31,7 +44,7 @@ confirm() {
     info "${prompt} -> yes (non-interactive)"
     return 0
   fi
-  if [ ! -r /dev/tty ]; then
+  if ! have_tty; then
     error "No TTY available for prompt: '${prompt}'. Re-run with --yes for non-interactive mode."
     return 1
   fi
@@ -105,7 +118,7 @@ prompt_db_password() {
     error "Non-interactive mode but no DB password set. Provide it via EREGISTER_DB_PASS."
     exit 1
   fi
-  if [ ! -r /dev/tty ]; then
+  if ! have_tty; then
     error "No TTY available to prompt for the DB password. Set EREGISTER_DB_PASS instead."
     exit 1
   fi
