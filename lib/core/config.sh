@@ -131,6 +131,13 @@ FORM_DECODE_MAX_PASSES="${EREGISTER_FORM_DECODE_MAX_PASSES:-5}"
 # nothing is imported or scheduled, no health probe runs and the EMR is left
 # alone. See catch_up in lib/upgrade/catchup.sh.
 CATCHUP_DECODE_ONLY="${EREGISTER_CATCHUP_DECODE_ONLY:-0}"
+# Force-redeploy every form in the clone and stop (--reimport). For a site whose
+# EMR lost the <form-uuid>.json files it keeps in /home/bahmni/clinical_forms —
+# e.g. after that folder (the clinical-obs-forms clone) was deleted and cloned
+# again. The importer would call every form "unchanged" and skip it; this passes
+# it --force, so each form goes out as a NEW version with a fresh JSON file.
+# The entity decode then runs over what the EMR wrote (--no-decode skips it).
+CATCHUP_REIMPORT_ONLY="${EREGISTER_CATCHUP_REIMPORT_ONLY:-0}"
 
 # --- Publishing the deployed forms -------------------------------------------
 # The Implementer Interface's "Import" button leaves a form in DRAFT: it is
